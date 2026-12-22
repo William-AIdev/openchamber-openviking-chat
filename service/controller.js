@@ -382,7 +382,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       statsCache.delete(sessionId);
       if (host.available) await host.setMark({ sessionId }, null);
       const where = res.target.kind === 'registry' ? '本机项目配置' : '目录本地配置';
-      setNotice(sessionId, `已关闭项目默认自动抽取（写入${where}，不改仓库）；新开或重载会话后完全生效，此后可按会话开启。`, 'info');
+      setNotice(sessionId, `已关闭项目默认自动抽取（写入${where}，不改仓库）；重启 OpenCode / 重载项目后完全生效，此后可按会话开启。`, 'info');
       log('project_capture_disabled', { sessionId, directory: dir, kind: res.target.kind });
       return { ok: true, target: res.target };
     });
@@ -410,7 +410,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
         if (host.available) await host.setMark({ sessionId }, null);
       }
       statsCache.delete(sessionId);
-      setNotice(sessionId, '已恢复项目默认自动抽取（新开或重载会话后生效）', 'info');
+      setNotice(sessionId, '已恢复项目默认自动抽取（重启 OpenCode / 重载项目后生效）', 'info');
       log('project_capture_restored', { sessionId, directory: dir, kind: res.target?.kind });
       return { ok: true };
     });

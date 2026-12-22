@@ -148,7 +148,7 @@ function buildProjectPolicyRow(projectOverride, busy) {
     id: 'project-policy',
     label: '项目策略',
     value: projectOverride.kind === 'registry' ? '按会话抽取' : '本地已关闭',
-    tooltip: '本项目已设为默认不自动抽取（仓库文件未改动）；点「恢复自动」可切回插件托管（新开或重载会话生效）。',
+    tooltip: '本项目已设为默认不自动抽取（仓库文件未改动）；点「恢复自动」可切回插件托管（重启 OpenCode / 重载项目后生效）。',
     actions: [
       {
         kind: 'button',
@@ -385,7 +385,7 @@ export function buildStatusView(snapshot) {
     label: '自动抽取',
     dot: 'info',
     badge: { label: '插件托管', tone: 'info' },
-    tooltip: '该目录默认开启自动抽取（由 OpenViking 官方插件托管）。关闭会写入项目级配置（不改动仓库文件），新开或重载会话后切换为按会话开启模式。',
+    tooltip: '该目录默认开启自动抽取（由 OpenViking 官方插件托管）。关闭会写入项目级配置（不改动仓库文件），重启 OpenCode / 重载项目后切换为按会话开启模式。',
     actions: [
       {
         kind: 'switch',
