@@ -35,11 +35,16 @@ EOF
 
 ### 2. 安装本扩展
 
-打开 OpenChamber → **Settings → Extensions** → **Add**，填入仓库地址（私有仓库建议用 SSH 或配置好 Git 凭据）：
+- **桌面端一键安装（点击链接自动拉起 OpenChamber 添加弹窗）**：
 
-- HTTPS：`https://github.com/William-AIdev/openchamber-openviking-chat.git`
-- SSH：`git@github.com:William-AIdev/openchamber-openviking-chat.git`
-- 或本地开发目录路径
+  `openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2FWilliam-AIdev%2Fopenchamber-openviking-chat.git`
+
+  （或在终端运行 `open "openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2FWilliam-AIdev%2Fopenchamber-openviking-chat.git"`。）
+
+- **手动添加**：打开 OpenChamber → **Settings → Extensions** → **Add**，填入公开仓库地址：
+
+  - HTTPS：`https://github.com/William-AIdev/openchamber-openviking-chat.git`
+  - 或本地开发目录路径
 
 在弹窗中确认权限（本地服务、侧边栏标记、会话事件）后即可生效。
 
