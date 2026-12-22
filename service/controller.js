@@ -1,4 +1,4 @@
-import { buildSidebarMark, buildStatusView } from './view.js';
+import { buildSidebarMark, buildStatusView, compactDisplayPaths } from './view.js';
 
 const STATS_CACHE_TTL_MS = 2_000;
 const NOTICE_TTL_MS = 12_000;
@@ -347,6 +347,75 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     });
   }
 
+  async function resolveProjectOverride(directory, cfg) {
+    if (!directory || bridge.isCaptureEnabled(cfg)) return null;
+    if (typeof bridge.resolveProjectPolicyTarget !== 'function') return null;
+    const target = await bridge.resolveProjectPolicyTarget(directory);
+    if (!target?.key) return null;
+    const saved = store.getDisabledProject?.(target.key);
+    if (!saved) return null;
+    return {
+      key: target.key,
+      kind: saved.kind || target.kind,
+      filePath: saved.filePath || target.filePath,
+    };
+  }
+
+  async function disableProjectCapture(sessionId, directory) {
+    return runExclusive(sessionId, async () => {
+      const dir = resolveDirectory(sessionId, directory);
+      if (typeof bridge.setProjectCaptureDisabled !== 'function') {
+        return { ok: false, message: '当前 OpenViking 插件版本不支持项目级开关' };
+      }
+      const res = await bridge.setProjectCaptureDisabled(dir);
+      if (!res?.ok) {
+        const msg = res?.error || '写入项目配置失败';
+        setNotice(sessionId, `关闭项目自动抽取失败：${msg}`, 'error');
+        return { ok: false, message: msg };
+      }
+      store.setDisabledProject?.(res.target.key, {
+        kind: res.target.kind,
+        filePath: res.target.filePath,
+        directory: dir,
+      });
+      store.setEnabled(sessionId, null);
+      statsCache.delete(sessionId);
+      if (host.available) await host.setMark({ sessionId }, null);
+      const where = res.target.kind === 'registry' ? '本机项目配置' : '目录本地配置';
+      setNotice(sessionId, `已关闭项目默认自动抽取（写入${where}，不改仓库）；新开或重载会话后完全生效，此后可按会话开启。`, 'info');
+      log('project_capture_disabled', { sessionId, directory: dir, kind: res.target.kind });
+      return { ok: true, target: res.target };
+    });
+  }
+
+  async function restoreProjectCapture(sessionId, directory) {
+    return runExclusive(sessionId, async () => {
+      const dir = resolveDirectory(sessionId, directory);
+      if (typeof bridge.clearProjectCaptureDisabled !== 'function') {
+        return { ok: false, message: '当前 OpenViking 插件版本不支持项目级开关' };
+      }
+      const target = typeof bridge.resolveProjectPolicyTarget === 'function'
+        ? await bridge.resolveProjectPolicyTarget(dir)
+        : null;
+      const saved = target?.key ? store.getDisabledProject?.(target.key) : null;
+      const res = await bridge.clearProjectCaptureDisabled(dir, saved || target);
+      if (!res?.ok) {
+        const msg = res?.error || '恢复项目配置失败';
+        setNotice(sessionId, `恢复项目自动抽取失败：${msg}`, 'error');
+        return { ok: false, message: msg };
+      }
+      if (target?.key) store.setDisabledProject?.(target.key, null);
+      if (store.isEnabled(sessionId)) {
+        store.setEnabled(sessionId, null);
+        if (host.available) await host.setMark({ sessionId }, null);
+      }
+      statsCache.delete(sessionId);
+      setNotice(sessionId, '已恢复项目默认自动抽取（新开或重载会话后生效）', 'info');
+      log('project_capture_restored', { sessionId, directory: dir, kind: res.target?.kind });
+      return { ok: true };
+    });
+  }
+
   async function commitNow(sessionId, directory) {
     return runExclusive(sessionId, async () => {
       const dir = resolveDirectory(sessionId, directory);
@@ -359,7 +428,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
 
   async function getStatus({ sessionId, directory }) {
     if (!usable) {
-      return buildStatusView({ sessionId, dependencyError });
+      return buildStatusView({ sessionId, dependencyError, selfCheck });
     }
     if (!sessionId) {
       return buildStatusView({ sessionId: null });
@@ -368,6 +437,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     const cfg = bridge.loadSessionConfig(dir);
     const mode = getSessionMode(sessionId, cfg);
     const statsEntry = await getStats(cfg, dir, sessionId, { force: false });
+    const projectOverride = await resolveProjectOverride(dir, cfg);
 
     let unsentCount = 0;
     if (mode !== 'native-auto') {
@@ -392,20 +462,32 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       ovError: statsEntry.ok ? null : statsEntry.error,
       notice: getNotice(sessionId),
       unsentCount,
+      projectOverride,
     });
   }
 
   async function handleAction({ sessionId, directory, id, value }) {
     if (!usable) {
-      return { ok: false, message: `依赖自检未通过：${dependencyError}` };
+      return { ok: false, message: `依赖自检未通过：${compactDisplayPaths(dependencyError)}` };
     }
     if (!sessionId) {
       return { ok: false, message: '请先选择或创建会话。' };
     }
     if (id === 'toggle-capture') {
-      if (value === 'on') return enableSession(sessionId, directory);
+      const dir = resolveDirectory(sessionId, directory);
+      const cfg = bridge.loadSessionConfig(dir);
+      const mode = getSessionMode(sessionId, cfg);
+      if (value === 'off' && mode === 'native-auto') {
+        return disableProjectCapture(sessionId, dir);
+      }
+      if (value === 'on') return enableSession(sessionId, dir);
       if (value === 'off') return pauseSession(sessionId);
-      return store.isEnabled(sessionId) ? pauseSession(sessionId) : enableSession(sessionId, directory);
+      if (mode === 'opt-in-on') return pauseSession(sessionId);
+      if (mode === 'native-auto') return disableProjectCapture(sessionId, dir);
+      return enableSession(sessionId, dir);
+    }
+    if (id === 'restore-project-auto') {
+      return restoreProjectCapture(sessionId, directory);
     }
     if (id === 'commit-now') {
       return commitNow(sessionId, directory);
@@ -465,6 +547,8 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     restoreMarks,
     enableSession,
     pauseSession,
+    disableProjectCapture,
+    restoreProjectCapture,
     commitNow,
   };
 }

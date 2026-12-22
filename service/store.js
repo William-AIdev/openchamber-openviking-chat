@@ -21,7 +21,7 @@ export function resolveStorePath({ env = process.env, fallbackPath = DEFAULT_STO
 }
 
 function emptyStore() {
-  return { version: STORE_VERSION, enabledSessions: {} };
+  return { version: STORE_VERSION, enabledSessions: {}, disabledProjects: {} };
 }
 
 function normalizeStore(raw) {
@@ -31,7 +31,10 @@ function normalizeStore(raw) {
   const enabledSessions = raw.enabledSessions && typeof raw.enabledSessions === 'object' && !Array.isArray(raw.enabledSessions)
     ? raw.enabledSessions
     : {};
-  return { version: STORE_VERSION, enabledSessions };
+  const disabledProjects = raw.disabledProjects && typeof raw.disabledProjects === 'object' && !Array.isArray(raw.disabledProjects)
+    ? raw.disabledProjects
+    : {};
+  return { version: STORE_VERSION, enabledSessions, disabledProjects };
 }
 
 export function createOptInStore({ storePath = resolveStorePath() } = {}) {
@@ -91,6 +94,27 @@ export function createOptInStore({ storePath = resolveStorePath() } = {}) {
       store.enabledSessions[sessionId] = { ...prev, ...fields };
       write(store);
       return store.enabledSessions[sessionId];
+    },
+    getDisabledProject(projectKey) {
+      if (!projectKey) return null;
+      const store = read();
+      return store.disabledProjects[projectKey] || null;
+    },
+    setDisabledProject(projectKey, entry) {
+      if (!projectKey) return null;
+      const store = read();
+      if (entry) {
+        const prev = store.disabledProjects[projectKey] || {};
+        store.disabledProjects[projectKey] = {
+          disabledAt: prev.disabledAt || Date.now(),
+          ...prev,
+          ...entry,
+        };
+      } else {
+        delete store.disabledProjects[projectKey];
+      }
+      write(store);
+      return store.disabledProjects[projectKey] || null;
     },
   };
 }

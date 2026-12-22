@@ -6,12 +6,14 @@ OpenChamber 扩展：为 **OpenChamber 聊天会话** 提供按会话开启的 O
 
 - **聊天目录默认开关**：`~/.config/openchamber/chats/.openviking/config.json`（`capture.enabled: false`，`recall.enabled: true`）
 - **本扩展**（纯本地服务，无 iframe、无额外依赖，免构建）：
-  - **右侧 Work Status 区块**（`OpenViking 记忆`）：折叠态显示状态与待抽进度（如 `未开启` / `已开启 · 13k/100k`），展开态提供「开启/暂停」开关与「立即抽取」按钮
+  - **右侧 Work Status 区块**（`OpenViking 记忆`）：
+    - **聊天目录 / 已设为按会话的目录**：折叠态显示状态与待抽进度（如 `未开启` / `已开启 · 13k/100k`），展开态提供「开启/暂停」开关与「立即抽取」按钮
+    - **普通项目目录（插件托管）**：展开态提供项目级开关，关闭后写入 `~/.openviking/workspaces/<slot>.json`（非 git 普通目录写入 `.openviking/config.local.json`，均不改动仓库已跟踪文件），新开或重载会话后切换为按会话开启模式，并支持一键「恢复自动」
   - **侧边栏会话标记**：仅对已开启自动抽取的会话显示 `database-2` 图标及待抽进度 tooltip
   - **会话事件监听**：仅对已开启会话监听 `turn-finished`（增量同步新消息）、`session-archived`（归档时补同步并 commit）、`session-deleted`（清理状态与标记）
 - **数据与状态**：
   - 状态文件优先存放在 OpenChamber 分配的 `OPENCHAMBER_SERVICE_DATA_DIR/openchamber-ov-chat.json`（未设置时回退到 `~/.openviking/state/openchamber-ov-chat.json`）
-  - 启动时自动执行只读契约自检（校验 OpenViking 插件 4 个模块/导出函数与 `opencode.db` 3 张表及关键列），结果暴露在 `GET /self-check`；若上游升级导致不兼容，服务不崩溃并在 Work Status 区块直接显示红色错误说明
+  - 启动时自动执行只读契约自检（区分「未安装插件 / 未找到数据库」与「上游升级导致的内部结构不兼容」，并缩短路径显示避免窄卡片截断），结果暴露在 `GET /self-check`；异常时服务不崩溃并在 Work Status 区块直接显示错误说明
   - 复用 `~/.config/opencode/plugins/openviking/` 的配置、过滤、消息构建、发送和锁逻辑，并从 `~/.local/share/opencode/opencode.db` 只读读取完整消息（含压缩前历史）
 
 ## 在其他机器上安装

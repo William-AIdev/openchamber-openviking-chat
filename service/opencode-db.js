@@ -27,6 +27,7 @@ export function inspectDbSchema(dbPath = DEFAULT_OPENCODE_DB_PATH) {
   if (!existsSync(dbPath)) {
     return {
       ok: false,
+      code: 'missing_db',
       dbPath,
       issues: [`OpenCode 数据库不存在：${dbPath}`],
       tables: {},
@@ -49,10 +50,17 @@ export function inspectDbSchema(dbPath = DEFAULT_OPENCODE_DB_PATH) {
         issues.push(`opencode.db 表 ${table} 缺少列：${missing.join(', ')}`);
       }
     }
-    return { ok: issues.length === 0, dbPath, issues, tables };
+    return {
+      ok: issues.length === 0,
+      code: issues.length === 0 ? 'ok' : 'db_incompatible',
+      dbPath,
+      issues,
+      tables,
+    };
   } catch (error) {
     return {
       ok: false,
+      code: 'db_incompatible',
       dbPath,
       issues: [`读取 opencode.db 失败：${error instanceof Error ? error.message : String(error)}`],
       tables: {},

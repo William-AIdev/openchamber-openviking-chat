@@ -1,3 +1,5 @@
+import os from 'node:os';
+
 export function formatTokens(n) {
   const num = Number(n);
   if (!Number.isFinite(num) || num <= 0) return '0';
@@ -14,6 +16,15 @@ export function formatIdle(seconds) {
   return `${Math.round(sec)}s`;
 }
 
+export function compactDisplayPaths(text) {
+  const home = os.homedir();
+  let out = String(text ?? '');
+  if (home && home !== '/') {
+    out = out.split(home).join('~');
+  }
+  return out;
+}
+
 function clampPct(pending, threshold) {
   if (!Number.isFinite(pending) || pending <= 0) return 0;
   if (!Number.isFinite(threshold) || threshold <= 0) return 0;
@@ -23,6 +34,131 @@ function clampPct(pending, threshold) {
 function trimMax(text, max) {
   const str = String(text ?? '').trim();
   return str.length <= max ? str : `${str.slice(0, Math.max(1, max - 1))}…`;
+}
+
+function buildDependencyErrorView({ dependencyError, selfCheck }) {
+  const ovCheck = selfCheck?.checks?.openvikingPlugin;
+  const dbCheck = selfCheck?.checks?.opencodeDb;
+  const ovCode = ovCheck?.code;
+  const dbCode = dbCheck?.code;
+  const ovBad = ovCheck && ovCheck.ok === false;
+  const dbBad = dbCheck && dbCheck.ok === false;
+
+  const missingPluginOnly = ovBad && ovCode === 'missing_plugin' && !dbBad;
+  const missingDbOnly = dbBad && dbCode === 'missing_db' && !ovBad;
+  const hasIncompatible = (ovBad && ovCode === 'plugin_incompatible') || (dbBad && dbCode === 'db_incompatible');
+
+  if (missingPluginOnly) {
+    const pluginDisplayPath = compactDisplayPaths(ovCheck?.pluginRoot || '~/.config/opencode/plugins/openviking');
+    return {
+      summary: '依赖异常',
+      rows: [
+        {
+          kind: 'line',
+          id: 'capture-state',
+          label: '状态',
+          dot: 'error',
+          badge: { label: '未安装插件', tone: 'error' },
+        },
+        {
+          kind: 'note',
+          id: 'dependency-error',
+          text: trimMax(`未找到 OpenViking 插件。请先安装到 ${pluginDisplayPath}，再重载扩展。`, 300),
+          tone: 'error',
+        },
+      ],
+    };
+  }
+
+  if (missingDbOnly) {
+    const dbDisplayPath = compactDisplayPaths(dbCheck?.dbPath || '~/.local/share/opencode/opencode.db');
+    return {
+      summary: '依赖异常',
+      rows: [
+        {
+          kind: 'line',
+          id: 'capture-state',
+          label: '状态',
+          dot: 'error',
+          badge: { label: '未找到数据库', tone: 'error' },
+        },
+        {
+          kind: 'note',
+          id: 'dependency-error',
+          text: trimMax(`未找到 OpenCode 数据库（${dbDisplayPath}），请先运行一次 OpenCode V2。`, 300),
+          tone: 'error',
+        },
+      ],
+    };
+  }
+
+  const rawIssues = Array.isArray(selfCheck?.issues) && selfCheck.issues.length > 0
+    ? selfCheck.issues
+    : String(dependencyError || '').split('；').map((s) => s.trim()).filter(Boolean);
+
+  const header = hasIncompatible
+    ? '依赖结构不兼容（可能是上游升级所致）'
+    : '启动自检未通过';
+
+  const rows = [
+    {
+      kind: 'line',
+      id: 'capture-state',
+      label: '状态',
+      dot: 'error',
+      badge: { label: '自检失败', tone: 'error' },
+    },
+  ];
+
+  const shown = rawIssues.slice(0, 4);
+  if (shown.length === 0) {
+    rows.push({
+      kind: 'note',
+      id: 'dependency-error',
+      text: trimMax(`${header}：${compactDisplayPaths(dependencyError)}`, 300),
+      tone: 'error',
+    });
+  } else {
+    shown.forEach((issue, idx) => {
+      const prefix = idx === 0 ? `${header}：` : '';
+      rows.push({
+        kind: 'note',
+        id: idx === 0 ? 'dependency-error' : `dependency-error-${idx + 1}`,
+        text: trimMax(`${prefix}${compactDisplayPaths(issue)}`, 300),
+        tone: 'error',
+      });
+    });
+    if (rawIssues.length > shown.length) {
+      rows.push({
+        kind: 'note',
+        id: 'dependency-error-more',
+        text: `另有 ${rawIssues.length - shown.length} 项异常，请查看 /self-check。`,
+        tone: 'muted',
+      });
+    }
+  }
+
+  return { summary: '依赖异常', rows };
+}
+
+function buildProjectPolicyRow(projectOverride, busy) {
+  if (!projectOverride) return null;
+  return {
+    kind: 'line',
+    id: 'project-policy',
+    label: '项目策略',
+    value: projectOverride.kind === 'registry' ? '按会话抽取' : '本地已关闭',
+    tooltip: '本项目已设为默认不自动抽取（仓库文件未改动）；点「恢复自动」可切回插件托管（新开或重载会话生效）。',
+    actions: [
+      {
+        kind: 'button',
+        id: 'restore-project-auto',
+        label: busy ? '处理中…' : '恢复自动',
+        variant: 'outline',
+        disabled: Boolean(busy),
+      },
+    ],
+  };
 }
 
 export function buildStatusView(snapshot) {
@@ -35,30 +171,15 @@ export function buildStatusView(snapshot) {
     ovStats,
     ovError,
     dependencyError,
+    selfCheck,
     notice,
     pendingLabel,
     unsentCount,
+    projectOverride,
   } = snapshot;
 
   if (dependencyError) {
-    return {
-      summary: '依赖异常',
-      rows: [
-        {
-          kind: 'line',
-          id: 'capture-state',
-          label: '状态',
-          dot: 'error',
-          badge: { label: '自检失败', tone: 'error' },
-        },
-        {
-          kind: 'note',
-          id: 'dependency-error',
-          text: trimMax(`启动自检未通过（可能是上游升级改动了内部结构）：${dependencyError}`, 300),
-          tone: 'error',
-        },
-      ],
-    };
+    return buildDependencyErrorView({ dependencyError, selfCheck });
   }
 
   if (!sessionId) {
@@ -140,6 +261,9 @@ export function buildStatusView(snapshot) {
         },
       ],
     });
+
+    const projectRow = buildProjectPolicyRow(projectOverride, busy);
+    if (projectRow) rows.push(projectRow);
 
     if (notice) {
       rows.push({
@@ -228,6 +352,9 @@ export function buildStatusView(snapshot) {
       ],
     });
 
+    const projectRow = buildProjectPolicyRow(projectOverride, busy);
+    if (projectRow) rows.push(projectRow);
+
     if (notice) {
       rows.push({
         kind: 'note',
@@ -255,10 +382,19 @@ export function buildStatusView(snapshot) {
   rows.push({
     kind: 'line',
     id: 'capture-state',
-    label: '模式',
+    label: '自动抽取',
     dot: 'info',
     badge: { label: '插件托管', tone: 'info' },
-    tooltip: '该目录默认开启自动抽取，由 OpenViking 官方插件负责同步。',
+    tooltip: '该目录默认开启自动抽取（由 OpenViking 官方插件托管）。关闭会写入项目级配置（不改动仓库文件），新开或重载会话后切换为按会话开启模式。',
+    actions: [
+      {
+        kind: 'switch',
+        id: 'toggle-capture',
+        label: '关闭项目默认自动抽取',
+        checked: true,
+        disabled: Boolean(busy),
+      },
+    ],
   });
 
   rows.push({

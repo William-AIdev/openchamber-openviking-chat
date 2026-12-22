@@ -351,7 +351,9 @@ test('degrades cleanly instead of crashing when self-check finds missing OV plug
     const selfCheck = await (await fetch(`${base}/self-check`, { headers })).json();
     assert.equal(selfCheck.ok, false);
     assert.equal(selfCheck.checks.openvikingPlugin.ok, false);
+    assert.equal(selfCheck.checks.openvikingPlugin.code, 'missing_plugin');
     assert.equal(selfCheck.checks.opencodeDb.ok, false);
+    assert.equal(selfCheck.checks.opencodeDb.code, 'db_incompatible');
 
     const status = await (await fetch(`${base}/status?sessionId=ses_x`, { headers })).json();
     assert.equal(status.summary, '依赖异常');

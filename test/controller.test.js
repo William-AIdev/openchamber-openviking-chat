@@ -210,22 +210,116 @@ test('chat session stays off until enabled, backfills full history on enable, sy
   }
 });
 
-test('regular project directory renders native-auto mode and still supports manual commit', async () => {
+test('regular project directory renders native-auto mode with toggle switch and supports disable/restore', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'ov-chat-test-'));
   try {
     const store = createOptInStore({ storePath: path.join(dir, 'state.json') });
+    let captureEnabled = true;
     const bridge = makeFakeBridge({
       autoCapture: true,
       stats: { pending_tokens: 45_000, commit_count: 2, memories_extracted: { total: 5 } },
     });
+    bridge.loadSessionConfig = () => ({
+      autoCapture: captureEnabled,
+      autoRecall: true,
+      commitTokenThreshold: 100_000,
+      commitIdleSeconds: 1800,
+      captureMaxLength: 24_000,
+      captureAssistantTurns: true,
+      captureToolMaxChars: 1_000_000,
+      hookStateDir: '/tmp/unused',
+    });
+    bridge.resolveProjectPolicyTarget = async (projDir) => ({
+      kind: 'registry',
+      root: projDir,
+      key: `registry:${projDir}`,
+      identityKey: 'remote:github.com/example/repo',
+      filePath: path.join(dir, 'registry-repo.json'),
+    });
+    bridge.setProjectCaptureDisabled = async (projDir) => {
+      captureEnabled = false;
+      return { ok: true, target: await bridge.resolveProjectPolicyTarget(projDir) };
+    };
+    bridge.clearProjectCaptureDisabled = async (projDir) => {
+      captureEnabled = true;
+      return { ok: true, removed: true, target: await bridge.resolveProjectPolicyTarget(projDir) };
+    };
+
     const controller = createController({ bridge, db: makeFakeDb({ current: [] }), store, host: makeFakeHost() });
     const view = await controller.getStatus({ sessionId: 'ses_proj', directory: '/Users/me/repo' });
     assertValidStatusView(view);
     assert.equal(view.summary, '自动 · 45k/100k');
+    assert.equal(view.rows[0].actions[0].id, 'toggle-capture');
+    assert.equal(view.rows[0].actions[0].checked, true);
 
     await controller.handleAction({ sessionId: 'ses_proj', directory: '/Users/me/repo', id: 'commit-now' });
     assert.deepEqual(bridge.commits, ['oc-ses_proj']);
     assert.equal(bridge.sentBatches.length, 0);
+
+    // Toggle OFF switches project to opt-in-off with restore button
+    await controller.handleAction({ sessionId: 'ses_proj', directory: '/Users/me/repo', id: 'toggle-capture', value: 'off' });
+    const optInView = await controller.getStatus({ sessionId: 'ses_proj', directory: '/Users/me/repo' });
+    assertValidStatusView(optInView);
+    assert.equal(optInView.rows[0].badge.label, '已关闭');
+    const policyRow = optInView.rows.find((r) => r.id === 'project-policy');
+    assert.ok(policyRow);
+    assert.equal(policyRow.actions[0].id, 'restore-project-auto');
+
+    // Restore returns project to native-auto
+    await controller.handleAction({ sessionId: 'ses_proj', directory: '/Users/me/repo', id: 'restore-project-auto' });
+    const restoredView = await controller.getStatus({ sessionId: 'ses_proj', directory: '/Users/me/repo' });
+    assertValidStatusView(restoredView);
+    assert.equal(restoredView.summary, '自动 · 45k/100k');
+    assert.equal(restoredView.rows.find((r) => r.id === 'project-policy'), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('self-check view distinguishes missing plugin from incompatible structure and compacts home path', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ov-chat-check-'));
+  try {
+    const store = createOptInStore({ storePath: path.join(dir, 'state.json') });
+    const homePlugin = path.join(os.homedir(), '.config', 'opencode', 'plugins', 'openviking');
+
+    const missingCtrl = createController({
+      bridge: null,
+      db: makeFakeDb({ current: [] }),
+      store,
+      host: makeFakeHost(),
+      selfCheck: {
+        ok: false,
+        issues: [`OpenViking 插件目录不存在：${homePlugin}`],
+        checks: {
+          openvikingPlugin: { ok: false, code: 'missing_plugin', pluginRoot: homePlugin, issues: [`OpenViking 插件目录不存在：${homePlugin}`] },
+          opencodeDb: { ok: true, code: 'ok', issues: [] },
+        },
+      },
+    });
+    const missingView = await missingCtrl.getStatus({ sessionId: 'ses_1', directory: '/tmp' });
+    assertValidStatusView(missingView);
+    assert.equal(missingView.rows[0].badge.label, '未安装插件');
+    assert.doesNotMatch(missingView.rows[1].text, /上游升级/);
+    assert.ok(missingView.rows[1].text.includes('~/.config/opencode/plugins/openviking'));
+
+    const incompatCtrl = createController({
+      bridge: null,
+      db: makeFakeDb({ current: [] }),
+      store,
+      host: makeFakeHost(),
+      selfCheck: {
+        ok: false,
+        issues: ['OpenViking lib/config.mjs 缺少导出函数：loadConfig'],
+        checks: {
+          openvikingPlugin: { ok: false, code: 'plugin_incompatible', pluginRoot: homePlugin, issues: ['OpenViking lib/config.mjs 缺少导出函数：loadConfig'] },
+          opencodeDb: { ok: true, code: 'ok', issues: [] },
+        },
+      },
+    });
+    const incompatView = await incompatCtrl.getStatus({ sessionId: 'ses_1', directory: '/tmp' });
+    assertValidStatusView(incompatView);
+    assert.equal(incompatView.rows[0].badge.label, '自检失败');
+    assert.match(incompatView.rows[1].text, /上游升级/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
