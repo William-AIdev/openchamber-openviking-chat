@@ -1,0 +1,47 @@
+{
+  "name": "openchamber-openviking-chat",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Opt-in OpenViking memory capture control for OpenChamber chat sessions.",
+  "license": "MIT",
+  "type": "module",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.10.0"
+    },
+    "contributes": {
+      "panel": {
+        "id": "openviking-chat",
+        "name": "OpenViking 记忆",
+        "icon": "database-2"
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "keepRunning": true
+      },
+      "statusSection": {
+        "title": "OpenViking 记忆",
+        "source": {
+          "path": "/status",
+          "interval": 3000
+        },
+        "defaultExpanded": true,
+        "requiresProject": false
+      },
+      "marks": true,
+      "sessionEvents": {
+        "events": [
+          "turn-finished",
+          "session-archived",
+          "session-deleted"
+        ]
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:sdk": "node --test test/sdk-schema.test.js"
+  }
+}
