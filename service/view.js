@@ -176,6 +176,7 @@ export function buildStatusView(snapshot) {
     pendingLabel,
     unsentCount,
     projectOverride,
+    sessionPaused,
   } = snapshot;
 
   if (dependencyError) {
@@ -208,9 +209,9 @@ export function buildStatusView(snapshot) {
 
   if (mode === 'opt-in-off') {
     const hasExtracted = commitCount > 0 || memoriesTotal > 0;
-    const summary = hasExtracted
-      ? trimMax(`已暂停 · ${commitCount}次`, 60)
-      : '未开启';
+    const summary = sessionPaused
+      ? '已暂停'
+      : (hasExtracted ? trimMax(`已暂停 · ${commitCount}次`, 60) : '未开启');
 
     rows.push({
       kind: 'line',
@@ -283,7 +284,9 @@ export function buildStatusView(snapshot) {
       rows.push({
         kind: 'note',
         id: 'off-hint',
-        text: '关闭期间不上传消息，召回照常；开启后会从第 1 轮补传全部历史。',
+        text: sessionPaused
+          ? '本会话已暂停上传（立即生效），召回照常；重新开启会补传缺失历史。'
+          : '关闭期间不上传消息，召回照常；开启后会从第 1 轮补传全部历史。',
         tone: 'muted',
       });
     }
@@ -354,6 +357,87 @@ export function buildStatusView(snapshot) {
 
     const projectRow = buildProjectPolicyRow(projectOverride, busy);
     if (projectRow) rows.push(projectRow);
+
+    if (notice) {
+      rows.push({
+        kind: 'note',
+        id: 'status-notice',
+        text: trimMax(notice.text, 300),
+        tone: notice.tone || 'info',
+      });
+    } else if (ovError) {
+      rows.push({
+        kind: 'note',
+        id: 'ov-error',
+        text: trimMax(`OpenViking 暂不可达：${ovError}（消息会先入本地离线队列）`, 300),
+        tone: 'warning',
+      });
+    }
+
+    return { summary, rows };
+  }
+
+  if (mode === 'ext-auto-on') {
+    const summary = ovError
+      ? '默认开启 · 离线'
+      : trimMax(`自动 · ${formatTokens(pendingTokens)}/${formatTokens(effectiveThreshold)}`, 60);
+
+    rows.push({
+      kind: 'line',
+      id: 'capture-state',
+      label: '自动抽取',
+      dot: ovError ? 'warning' : 'success',
+      badge: { label: '默认开启', tone: ovError ? 'warning' : 'success' },
+      tooltip: '本项目默认自动抽取，由扩展实时接管；开关仅影响本会话，立即生效。',
+      actions: [
+        {
+          kind: 'switch',
+          id: 'toggle-capture',
+          label: '暂停本会话抽取',
+          checked: true,
+          disabled: Boolean(busy),
+        },
+      ],
+    });
+
+    rows.push({
+      kind: 'line',
+      id: 'pending-progress',
+      label: '待抽进度',
+      content: {
+        kind: 'bar',
+        value: pct,
+        tone: pct >= 80 ? 'warning' : 'accent',
+      },
+      value: trimMax(progressValue, 80),
+      tooltip: `达到 ${formatTokens(effectiveThreshold)} token 或闲置 ${formatIdle(effectiveIdle)} 时自动触发抽取。`,
+    });
+
+    rows.push({
+      kind: 'line',
+      id: 'session-stats',
+      label: '累计',
+      value: ovError
+        ? '服务不可达'
+        : trimMax(`已抽 ${commitCount} 次 · ${memoriesTotal} 条记忆`, 80),
+      valueTone: ovError ? 'warning' : 'default',
+    });
+
+    rows.push({
+      kind: 'line',
+      id: 'manual-action',
+      label: '操作',
+      value: unsentCount > 0 ? `待同步 ${unsentCount} 条` : `闲置 ${formatIdle(effectiveIdle)} 自动抽`,
+      actions: [
+        {
+          kind: 'button',
+          id: 'commit-now',
+          label: busy ? '处理中…' : '立即抽取',
+          variant: 'outline',
+          disabled: Boolean(busy),
+        },
+      ],
+    });
 
     if (notice) {
       rows.push({

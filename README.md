@@ -18,7 +18,22 @@ OpenChamber 扩展：为 **OpenChamber 聊天会话** 提供按会话开启的 O
 
 ## 在其他机器上安装
 
-### 1. 关闭聊天目录的默认自动写入（保留召回）
+### 1. 配置 OpenViking（推荐：即时单会话开关模式）
+
+在 `~/.openviking/ovcli.conf` 的 `plugin.opencode` 中关闭官方插件自身的自动写入（不影响召回、Skill、MCP，也不影响 Claude Code / ZCode / DSH 等其他客户端）：
+
+```json
+{
+  "url": "http://127.0.0.1:1933",
+  "plugin": {
+    "opencode": {
+      "autoCapture": false
+    }
+  }
+}
+```
+
+然后关闭聊天目录的默认自动写入（保留召回）：
 
 ```bash
 mkdir -p ~/.config/openchamber/chats/.openviking
@@ -34,6 +49,10 @@ cat > ~/.config/openchamber/chats/.openviking/config.json <<'EOF'
 }
 EOF
 ```
+
+启用该模式（并重启一次 OpenCode / OpenChamber）后，所有 OpenChamber 聊天与项目会话都由本扩展实时接管：**聊天默认关、项目默认开，任意单会话开关立即生效，无需重启**。
+
+（若不设置 `plugin.opencode.autoCapture: false`，扩展仍兼容旧模式：聊天按会话开启，项目级开关写入 `workspaces/<slot>.json` 并在重载项目后生效。）
 
 ### 2. 安装本扩展
 

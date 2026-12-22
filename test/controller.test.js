@@ -324,3 +324,71 @@ test('self-check view distinguishes missing plugin from incompatible structure a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('extension-managed mode gives projects instant per-session pause and resume while chats stay default-off', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ov-chat-ext-'));
+  try {
+    const store = createOptInStore({ storePath: path.join(dir, 'state.json') });
+    const turnsRef = {
+      current: [
+        { role: 'user', content: 'project question one', turnId: 'p1' },
+        { role: 'assistant', content: 'project answer one', turnId: 'p2', payload: { role: 'assistant', content: [{ type: 'text', text: 'project answer one' }] } },
+      ],
+    };
+    const bridge = makeFakeBridge({
+      autoCapture: false,
+      stats: { pending_tokens: 8_000, commit_count: 0, memories_extracted: { total: 0 } },
+    });
+    bridge.isPluginAutoCaptureDisabled = () => true;
+    bridge.getDirectoryDefaultCapture = async (directory) => !directory.includes('/chats/');
+    const host = makeFakeHost();
+    const controller = createController({ bridge, db: makeFakeDb(turnsRef), store, host });
+
+    // Project defaults ON (ext-auto-on) and syncs immediately on turn-finished
+    const projView = await controller.getStatus({ sessionId: 'ses_p', directory: '/repo/app' });
+    assertValidStatusView(projView);
+    assert.equal(projView.rows[0].badge.label, '默认开启');
+    assert.equal(projView.rows[0].actions[0].checked, true);
+    await controller.handleSessionEvent({
+      v: 1,
+      requestId: 'r1',
+      event: { id: 'e1', type: 'turn-finished', at: Date.now(), session: { id: 'ses_p', parentId: null }, project: { directory: '/repo/app' }, linked: [] },
+    });
+    assert.equal(bridge.sentBatches.length, 1);
+    assert.deepEqual(bridge.sentBatches[0].sends.map((s) => s.turn_id), ['p1', 'p2']);
+
+    // Pause project session -> stops syncing immediately on the very next turn
+    await controller.handleAction({ sessionId: 'ses_p', directory: '/repo/app', id: 'toggle-capture', value: 'off' });
+    const pausedView = await controller.getStatus({ sessionId: 'ses_p', directory: '/repo/app' });
+    assertValidStatusView(pausedView);
+    assert.equal(pausedView.summary, '已暂停');
+    assert.equal(pausedView.rows[0].badge.label, '已关闭');
+    turnsRef.current.push({ role: 'user', content: 'skip while paused', turnId: 'p3' });
+    await controller.handleSessionEvent({
+      v: 1,
+      requestId: 'r2',
+      event: { id: 'e2', type: 'turn-finished', at: Date.now(), session: { id: 'ses_p', parentId: null }, project: { directory: '/repo/app' }, linked: [] },
+    });
+    assert.equal(bridge.sentBatches.length, 1);
+
+    // Resume project session -> backfills p3 immediately and returns to ext-auto-on
+    await controller.handleAction({ sessionId: 'ses_p', directory: '/repo/app', id: 'toggle-capture', value: 'on' });
+    assert.equal(bridge.sentBatches.length, 2);
+    assert.deepEqual(bridge.sentBatches[1].sends.map((s) => s.turn_id), ['p3']);
+    const resumedView = await controller.getStatus({ sessionId: 'ses_p', directory: '/repo/app' });
+    assert.equal(resumedView.rows[0].badge.label, '默认开启');
+
+    // Chat session still defaults OFF and does not sync
+    const chatView = await controller.getStatus({ sessionId: 'ses_c', directory: '/home/u/.config/openchamber/chats/2026-12-22/s1' });
+    assertValidStatusView(chatView);
+    assert.equal(chatView.summary, '未开启');
+    await controller.handleSessionEvent({
+      v: 1,
+      requestId: 'r3',
+      event: { id: 'e3', type: 'turn-finished', at: Date.now(), session: { id: 'ses_c', parentId: null }, project: { directory: '/home/u/.config/openchamber/chats/2026-12-22/s1' }, linked: [] },
+    });
+    assert.equal(bridge.sentBatches.length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

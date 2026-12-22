@@ -91,6 +91,32 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     return 'native-auto';
   }
 
+  async function resolveCapturePolicy(sessionId, directory, cfg) {
+    const extensionManaged = typeof bridge.isPluginAutoCaptureDisabled === 'function'
+      && bridge.isPluginAutoCaptureDisabled(cfg);
+    if (!extensionManaged) {
+      const defaultOn = bridge.isCaptureEnabled(cfg);
+      const enabled = Boolean(store.isEnabled(sessionId));
+      const mode = getSessionMode(sessionId, cfg);
+      return { extensionManaged: false, defaultOn, mode, shouldSync: enabled, sessionPaused: false };
+    }
+    const defaultOn = typeof bridge.getDirectoryDefaultCapture === 'function'
+      ? await bridge.getDirectoryDefaultCapture(directory, cfg)
+      : bridge.isCaptureEnabled(cfg);
+    const paused = Boolean(store.isPaused?.(sessionId));
+    const enabled = Boolean(store.isEnabled(sessionId));
+    if (paused) {
+      return { extensionManaged: true, defaultOn, mode: 'opt-in-off', shouldSync: false, sessionPaused: true };
+    }
+    if (enabled) {
+      return { extensionManaged: true, defaultOn, mode: 'opt-in-on', shouldSync: true, sessionPaused: false };
+    }
+    if (defaultOn) {
+      return { extensionManaged: true, defaultOn, mode: 'ext-auto-on', shouldSync: true, sessionPaused: false };
+    }
+    return { extensionManaged: true, defaultOn, mode: 'opt-in-off', shouldSync: false, sessionPaused: false };
+  }
+
   async function getStats(cfg, directory, sessionId, { force = false } = {}) {
     const cached = statsCache.get(sessionId);
     if (!force && cached && Date.now() - cached.at < STATS_CACHE_TTL_MS) {
@@ -319,8 +345,18 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
   async function enableSession(sessionId, directory) {
     return runExclusive(sessionId, async () => {
       const dir = resolveDirectory(sessionId, directory);
-      store.setEnabled(sessionId, { directory: dir });
-      const syncRes = await syncSessionInternal(sessionId, dir, { applyPolicy: true, reason: 'enable' });
+      const cfg = bridge.loadSessionConfig(dir);
+      const extensionManaged = typeof bridge.isPluginAutoCaptureDisabled === 'function'
+        && bridge.isPluginAutoCaptureDisabled(cfg);
+      const defaultOn = extensionManaged && typeof bridge.getDirectoryDefaultCapture === 'function'
+        ? await bridge.getDirectoryDefaultCapture(dir, cfg)
+        : false;
+      const wasPaused = Boolean(store.isPaused?.(sessionId));
+      store.setPaused?.(sessionId, null);
+      if (!(extensionManaged && defaultOn && !store.isEnabled(sessionId))) {
+        store.setEnabled(sessionId, { directory: dir });
+      }
+      const syncRes = await syncSessionInternal(sessionId, dir, { applyPolicy: true, reason: wasPaused ? 'resume' : 'enable' });
       if (!syncRes.ok) {
         setNotice(sessionId, `已开启，但历史补传失败：${syncRes.error}`, 'warning');
       } else if (syncRes.sent > 0) {
@@ -330,25 +366,39 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       } else if (syncRes.failed > 0) {
         setNotice(sessionId, `已开启，但 ${syncRes.failed} 条消息发送失败`, 'warning');
       } else {
-        setNotice(sessionId, '已开启自动抽取，后续达到阈值将自动抽取', 'info');
+        setNotice(sessionId, extensionManaged && defaultOn ? '已恢复本会话自动抽取（立即生效）' : '已开启自动抽取，后续达到阈值将自动抽取', 'info');
       }
       await refreshMark(sessionId, dir);
       return { ok: true, sync: syncRes };
     });
   }
 
-  async function pauseSession(sessionId) {
+  async function pauseSession(sessionId, directory) {
     return runExclusive(sessionId, async () => {
+      const dir = resolveDirectory(sessionId, directory);
+      const cfg = bridge.loadSessionConfig(dir);
+      const extensionManaged = typeof bridge.isPluginAutoCaptureDisabled === 'function'
+        && bridge.isPluginAutoCaptureDisabled(cfg);
+      const defaultOn = extensionManaged && typeof bridge.getDirectoryDefaultCapture === 'function'
+        ? await bridge.getDirectoryDefaultCapture(dir, cfg)
+        : false;
       store.setEnabled(sessionId, null);
+      if (extensionManaged && defaultOn) {
+        store.setPaused?.(sessionId, { directory: dir });
+        setNotice(sessionId, '已暂停本会话抽取（立即生效，不影响项目其他会话）', 'muted');
+      } else {
+        store.setPaused?.(sessionId, null);
+        setNotice(sessionId, '已暂停自动抽取（保留已同步进度）', 'muted');
+      }
       statsCache.delete(sessionId);
-      setNotice(sessionId, '已暂停自动抽取（保留已同步进度）', 'muted');
       if (host.available) await host.setMark({ sessionId }, null);
       return { ok: true };
     });
   }
 
-  async function resolveProjectOverride(directory, cfg) {
-    if (!directory || bridge.isCaptureEnabled(cfg)) return null;
+  async function resolveProjectOverride(directory, cfg, policy = null) {
+    const defaultOn = policy ? policy.defaultOn : bridge.isCaptureEnabled(cfg);
+    if (!directory || defaultOn) return null;
     if (typeof bridge.resolveProjectPolicyTarget !== 'function') return null;
     const target = await bridge.resolveProjectPolicyTarget(directory);
     if (!target?.key) return null;
@@ -420,8 +470,8 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     return runExclusive(sessionId, async () => {
       const dir = resolveDirectory(sessionId, directory);
       const cfg = bridge.loadSessionConfig(dir);
-      const mode = getSessionMode(sessionId, cfg);
-      const syncFirst = mode !== 'native-auto';
+      const policy = await resolveCapturePolicy(sessionId, dir, cfg);
+      const syncFirst = policy.mode !== 'native-auto';
       return commitSessionInternal(sessionId, dir, { syncFirst, reason: 'manual-commit' });
     });
   }
@@ -435,9 +485,10 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     }
     const dir = resolveDirectory(sessionId, directory);
     const cfg = bridge.loadSessionConfig(dir);
-    const mode = getSessionMode(sessionId, cfg);
+    const policy = await resolveCapturePolicy(sessionId, dir, cfg);
+    const mode = policy.mode;
     const statsEntry = await getStats(cfg, dir, sessionId, { force: false });
-    const projectOverride = await resolveProjectOverride(dir, cfg);
+    const projectOverride = await resolveProjectOverride(dir, cfg, policy);
 
     let unsentCount = 0;
     if (mode !== 'native-auto') {
@@ -463,6 +514,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       notice: getNotice(sessionId),
       unsentCount,
       projectOverride,
+      sessionPaused: policy.sessionPaused,
     });
   }
 
@@ -476,14 +528,14 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     if (id === 'toggle-capture') {
       const dir = resolveDirectory(sessionId, directory);
       const cfg = bridge.loadSessionConfig(dir);
-      const mode = getSessionMode(sessionId, cfg);
-      if (value === 'off' && mode === 'native-auto') {
-        return disableProjectCapture(sessionId, dir);
+      const policy = await resolveCapturePolicy(sessionId, dir, cfg);
+      if (value === 'off') {
+        if (policy.mode === 'native-auto') return disableProjectCapture(sessionId, dir);
+        return pauseSession(sessionId, dir);
       }
       if (value === 'on') return enableSession(sessionId, dir);
-      if (value === 'off') return pauseSession(sessionId);
-      if (mode === 'opt-in-on') return pauseSession(sessionId);
-      if (mode === 'native-auto') return disableProjectCapture(sessionId, dir);
+      if (policy.mode === 'opt-in-on' || policy.mode === 'ext-auto-on') return pauseSession(sessionId, dir);
+      if (policy.mode === 'native-auto') return disableProjectCapture(sessionId, dir);
       return enableSession(sessionId, dir);
     }
     if (id === 'restore-project-auto') {
@@ -507,9 +559,10 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     if (event.session.parentId) return { ok: true };
 
     if (event.type === 'session-deleted') {
-      if (store.isEnabled(sessionId)) {
+      if (store.isEnabled(sessionId) || store.isPaused?.(sessionId)) {
         await runExclusive(sessionId, async () => {
           store.setEnabled(sessionId, null);
+          store.setPaused?.(sessionId, null);
           statsCache.delete(sessionId);
           notices.delete(sessionId);
           if (host.available) await host.setMark({ sessionId }, null);
@@ -518,21 +571,26 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       return { ok: true };
     }
 
-    if (!store.isEnabled(sessionId)) {
+    const dir = resolveDirectory(sessionId, directory);
+    const cfg = bridge.loadSessionConfig(dir);
+    const policy = await resolveCapturePolicy(sessionId, dir, cfg);
+    if (!policy.shouldSync) {
       return { ok: true };
     }
 
     if (event.type === 'turn-finished') {
       await runExclusive(sessionId, async () => {
-        await syncSessionInternal(sessionId, directory, { applyPolicy: true, reason: 'turn-finished' });
-        await refreshMark(sessionId, directory);
+        await syncSessionInternal(sessionId, dir, { applyPolicy: true, reason: 'turn-finished' });
+        if (store.isEnabled(sessionId)) {
+          await refreshMark(sessionId, dir);
+        }
       });
       return { ok: true };
     }
 
     if (event.type === 'session-archived') {
       await runExclusive(sessionId, async () => {
-        await commitSessionInternal(sessionId, directory, { syncFirst: true, reason: 'session-archived' });
+        await commitSessionInternal(sessionId, dir, { syncFirst: true, reason: 'session-archived' });
       });
       return { ok: true };
     }

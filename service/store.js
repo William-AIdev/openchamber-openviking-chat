@@ -21,7 +21,7 @@ export function resolveStorePath({ env = process.env, fallbackPath = DEFAULT_STO
 }
 
 function emptyStore() {
-  return { version: STORE_VERSION, enabledSessions: {}, disabledProjects: {} };
+  return { version: STORE_VERSION, enabledSessions: {}, pausedSessions: {}, disabledProjects: {} };
 }
 
 function normalizeStore(raw) {
@@ -31,10 +31,13 @@ function normalizeStore(raw) {
   const enabledSessions = raw.enabledSessions && typeof raw.enabledSessions === 'object' && !Array.isArray(raw.enabledSessions)
     ? raw.enabledSessions
     : {};
+  const pausedSessions = raw.pausedSessions && typeof raw.pausedSessions === 'object' && !Array.isArray(raw.pausedSessions)
+    ? raw.pausedSessions
+    : {};
   const disabledProjects = raw.disabledProjects && typeof raw.disabledProjects === 'object' && !Array.isArray(raw.disabledProjects)
     ? raw.disabledProjects
     : {};
-  return { version: STORE_VERSION, enabledSessions, disabledProjects };
+  return { version: STORE_VERSION, enabledSessions, pausedSessions, disabledProjects };
 }
 
 export function createOptInStore({ storePath = resolveStorePath() } = {}) {
@@ -94,6 +97,32 @@ export function createOptInStore({ storePath = resolveStorePath() } = {}) {
       store.enabledSessions[sessionId] = { ...prev, ...fields };
       write(store);
       return store.enabledSessions[sessionId];
+    },
+    getPaused(sessionId) {
+      if (!sessionId) return null;
+      const store = read();
+      return store.pausedSessions[sessionId] || null;
+    },
+    isPaused(sessionId) {
+      if (!sessionId) return false;
+      const store = read();
+      return Boolean(store.pausedSessions[sessionId]);
+    },
+    setPaused(sessionId, entry) {
+      if (!sessionId) return null;
+      const store = read();
+      if (entry) {
+        const prev = store.pausedSessions[sessionId] || {};
+        store.pausedSessions[sessionId] = {
+          pausedAt: prev.pausedAt || Date.now(),
+          ...prev,
+          ...entry,
+        };
+      } else {
+        delete store.pausedSessions[sessionId];
+      }
+      write(store);
+      return store.pausedSessions[sessionId] || null;
     },
     getDisabledProject(projectKey) {
       if (!projectKey) return null;

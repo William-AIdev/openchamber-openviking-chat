@@ -182,9 +182,10 @@ function buildBridgeFromModules(pluginRoot, env, modules) {
   async function loadWorkspaceHelpers() {
     if (!workspaceHelpersPromise) {
       workspaceHelpersPromise = (async () => {
-        const [identityMod, registryMod] = await Promise.all([
+        const [identityMod, registryMod, pluginCfgMod] = await Promise.all([
           import(toFileUrl(pluginRoot, 'lib/shared/workspace-identity.mjs')),
           import(toFileUrl(pluginRoot, 'lib/shared/workspace-registry.mjs')),
+          import(toFileUrl(pluginRoot, 'lib/shared/plugin-config.mjs')),
         ]);
         if (
           typeof identityMod.findWorkspaceRoot !== 'function'
@@ -199,6 +200,9 @@ function buildBridgeFromModules(pluginRoot, env, modules) {
           resolveWorkspaceIdentity: identityMod.resolveWorkspaceIdentity,
           entryPath: registryMod.entryPath,
           identityKey: registryMod.identityKey,
+          resolveWorkspaceSettings: typeof pluginCfgMod.resolveWorkspaceSettings === 'function'
+            ? pluginCfgMod.resolveWorkspaceSettings
+            : null,
         };
       })().catch((error) => {
         workspaceHelpersPromise = null;
@@ -206,6 +210,35 @@ function buildBridgeFromModules(pluginRoot, env, modules) {
       });
     }
     return workspaceHelpersPromise;
+  }
+
+  function isPluginAutoCaptureDisabled(cfg) {
+    const rawEnv = String(env.OPENVIKING_AUTO_CAPTURE ?? '').trim().toLowerCase();
+    if (rawEnv === '0' || rawEnv === 'false' || rawEnv === 'no') return true;
+    const cliPath = cfg?.cliConfigPath || path.join(os.homedir(), '.openviking', 'ovcli.conf');
+    const cli = readJsonFile(cliPath);
+    if (!cli || !isPlainObject(cli.plugin)) return false;
+    if (cli.plugin.autoCapture === false) return true;
+    const scoped = cli.plugin.opencode;
+    if (isPlainObject(scoped) && scoped.autoCapture === false) return true;
+    return false;
+  }
+
+  async function getDirectoryDefaultCapture(directory, cfg) {
+    const dir = String(directory || '').trim();
+    if (!dir) return true;
+    try {
+      const helpers = await loadWorkspaceHelpers();
+      if (helpers.resolveWorkspaceSettings) {
+        const ws = helpers.resolveWorkspaceSettings(dir, env);
+        if (ws?.settings?.autoCapture === false) return false;
+        if (ws?.settings?.autoCapture === true) return true;
+        return true;
+      }
+    } catch {
+      // Fall back to resolved config when workspace settings helper is unavailable.
+    }
+    return isCaptureEnabled(cfg);
   }
 
   async function resolveProjectPolicyTarget(directory) {
@@ -332,6 +365,8 @@ function buildBridgeFromModules(pluginRoot, env, modules) {
     resolveProjectPolicyTarget,
     setProjectCaptureDisabled,
     clearProjectCaptureDisabled,
+    isPluginAutoCaptureDisabled,
+    getDirectoryDefaultCapture,
     commitBody: COMMIT_BODY,
   };
 }
