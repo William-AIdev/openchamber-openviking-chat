@@ -235,7 +235,7 @@ export function buildStatusView(snapshot) {
       id: 'policy-info',
       label: '阈值',
       value: trimMax(`${formatTokens(effectiveThreshold)} · 闲置${formatIdle(effectiveIdle)}`, 80),
-      tooltip: '开启后会补传本会话全部历史；达到 token 阈值、闲置超时或归档时自动抽取新内容。',
+      tooltip: '开启后不立刻上传，未同步的消息留在队列中，在下轮对话结束或手动抽取时同步（已上传过的不重复）。',
     });
 
     if (hasExtracted || pendingTokens > 0) {
@@ -285,8 +285,8 @@ export function buildStatusView(snapshot) {
         kind: 'note',
         id: 'off-hint',
         text: sessionPaused
-          ? '本会话已暂停上传（立即生效），召回照常；重新开启会补传缺失历史。'
-          : '关闭期间不上传消息，召回照常；开启后会从第 1 轮补传全部历史。',
+          ? '本会话已暂停上传（立即生效），召回照常；重新开启后会在下轮对话结束时同步队列中的未传消息。'
+          : '关闭期间不上传消息，召回照常；开启后不立刻上传，下轮对话结束或手动抽取时再同步队列中未传消息。',
         tone: 'muted',
       });
     }
@@ -543,13 +543,13 @@ export function buildSidebarMark({ thresholdTokens, ovStats, ovError }) {
   const commitCount = Number(ovStats?.commit_count) || 0;
   if (ovError) {
     return {
-      icon: 'database-2',
+      icon: 'quill-pen',
       tone: 'warning',
       text: '已开启自动抽取（服务暂不可达）',
     };
   }
   return {
-    icon: 'database-2',
+    icon: 'quill-pen',
     tone: commitCount > 0 ? 'success' : 'info',
     text: `已开启自动抽取 · 待抽 ${formatTokens(pendingTokens)}/${formatTokens(effectiveThreshold)}`,
   };

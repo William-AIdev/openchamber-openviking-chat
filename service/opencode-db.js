@@ -36,6 +36,7 @@ export function inspectDbSchema(dbPath = DEFAULT_OPENCODE_DB_PATH) {
   let db;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec('PRAGMA busy_timeout = 2000;');
     const tables = {};
     for (const [table, requiredCols] of Object.entries(EXPECTED_DB_SCHEMA)) {
       const rows = db.prepare(`PRAGMA table_info(${table})`).all();
@@ -157,6 +158,7 @@ export function createOpenCodeDbReader({ dbPath = DEFAULT_OPENCODE_DB_PATH } = {
     let db;
     try {
       db = new DatabaseSync(dbPath, { readOnly: true });
+      db.exec('PRAGMA busy_timeout = 2000;');
       return { ok: true, value: fn(db) };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -208,9 +210,28 @@ export function createOpenCodeDbReader({ dbPath = DEFAULT_OPENCODE_DB_PATH } = {
     });
   }
 
+  function readSessionMessageIds(sessionId) {
+    return withDb((db) => {
+      const session = db.prepare(
+        'SELECT id, directory, parent_id, title, time_archived FROM session_v2 WHERE id = ?',
+      ).get(sessionId);
+      const rows = db.prepare(
+        `SELECT id
+         FROM session_message
+         WHERE session_id = ? AND type IN ('user', 'assistant')
+         ORDER BY seq ASC`,
+      ).all(sessionId);
+      return {
+        session: session || null,
+        messageIds: rows.map((r) => r.id),
+      };
+    });
+  }
+
   return {
     dbPath,
     readSessionTurns,
+    readSessionMessageIds,
     inspectSchema: () => inspectDbSchema(dbPath),
   };
 }

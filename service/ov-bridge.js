@@ -215,18 +215,22 @@ function buildBridgeFromModules(pluginRoot, env, modules) {
   function isPluginAutoCaptureDisabled(cfg) {
     const rawEnv = String(env.OPENVIKING_AUTO_CAPTURE ?? '').trim().toLowerCase();
     if (rawEnv === '0' || rawEnv === 'false' || rawEnv === 'no') return true;
+    if (rawEnv === '1' || rawEnv === 'true' || rawEnv === 'yes') return false;
     const cliPath = cfg?.cliConfigPath || path.join(os.homedir(), '.openviking', 'ovcli.conf');
     const cli = readJsonFile(cliPath);
     if (!cli || !isPlainObject(cli.plugin)) return false;
-    if (cli.plugin.autoCapture === false) return true;
     const scoped = cli.plugin.opencode;
-    if (isPlainObject(scoped) && scoped.autoCapture === false) return true;
+    if (isPlainObject(scoped)) {
+      if (scoped.autoCapture === false || scoped.syncTurns === false) return true;
+      if (scoped.autoCapture === true || scoped.syncTurns === true) return false;
+    }
+    if (cli.plugin.autoCapture === false || cli.plugin.syncTurns === false) return true;
     return false;
   }
 
   async function getDirectoryDefaultCapture(directory, cfg) {
     const dir = String(directory || '').trim();
-    if (!dir) return true;
+    if (!dir) return false;
     try {
       const helpers = await loadWorkspaceHelpers();
       if (helpers.resolveWorkspaceSettings) {

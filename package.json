@@ -1,6 +1,6 @@
 {
   "name": "openchamber-openviking-chat",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Opt-in OpenViking memory capture control for OpenChamber chat sessions.",
   "license": "MIT",
@@ -14,7 +14,7 @@
       "panel": {
         "id": "openviking-chat",
         "name": "OpenViking 记忆",
-        "icon": "database-2"
+        "icon": "quill-pen"
       },
       "service": {
         "entry": "service/main.js",
@@ -34,6 +34,7 @@
       "sessionEvents": {
         "events": [
           "turn-finished",
+          "turn-failed",
           "session-archived",
           "session-deleted"
         ]

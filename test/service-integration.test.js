@@ -215,24 +215,29 @@ test('full service write path: self-check, DATA_DIR, enable backfill, incrementa
     const initial = await (await fetch(`${base}/status?${qs}`, { headers })).json();
     assert.equal(initial.summary, '未开启');
 
-    // Toggle ON -> backfills msg_1 & msg_2, patches commit policy, sets sidebar mark, persists in DATA_DIR
+    // Toggle ON -> does NOT upload immediately; sets quill-pen mark and persists in DATA_DIR
     const onRes = await fetch(`${base}/status?${qs}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ id: 'toggle-capture', value: 'on' }),
     });
     assert.equal(onRes.status, 200);
-    assert.equal(ov.state.batches.length, 1);
-    assert.deepEqual(ov.state.batches[0].messages.map((m) => m.turn_id), ['msg_1', 'msg_2']);
-    assert.equal(ov.state.policyPatches.length, 1);
-    assert.ok(hostCb.calls.some((c) => c.method === 'marks.set' && c.input?.target?.sessionId === sessionId && c.input?.mark?.icon === 'database-2'));
+    assert.equal(ov.state.batches.length, 0);
+    assert.equal(ov.state.policyPatches.length, 0);
+    assert.ok(hostCb.calls.some((c) => c.method === 'marks.set' && c.input?.target?.sessionId === sessionId && c.input?.mark?.icon === 'quill-pen'));
+
+    // Repeated /status polling must NOT spam identical marks.set calls
+    const markCallsBeforePoll = hostCb.calls.filter((c) => c.method === 'marks.set').length;
+    await fetch(`${base}/status?${qs}`, { headers });
+    await fetch(`${base}/status?${qs}`, { headers });
+    assert.equal(hostCb.calls.filter((c) => c.method === 'marks.set').length, markCallsBeforePoll);
 
     const stateFile = path.join(dataDir, 'openchamber-ov-chat.json');
     assert.equal(existsSync(stateFile), true);
     const persisted = JSON.parse(readFileSync(stateFile, 'utf8'));
     assert.ok(persisted.enabledSessions[sessionId]);
 
-    // Turn finishes with new message -> incremental sync only sends msg_3
+    // Turn finishes with new message -> syncs queued msg_1, msg_2 + new msg_3 and patches commit policy
     addTurnToDb(dbPath, sessionId, 'msg_3', 3, '我们决定采用 SQLite 只读方案');
     const evt1 = await fetch(`${base}/session-events`, {
       method: 'POST',
@@ -244,8 +249,9 @@ test('full service write path: self-check, DATA_DIR, enable backfill, incrementa
       }),
     });
     assert.deepEqual(await evt1.json(), { ok: true });
-    assert.equal(ov.state.batches.length, 2);
-    assert.deepEqual(ov.state.batches[1].messages.map((m) => m.turn_id), ['msg_3']);
+    assert.equal(ov.state.batches.length, 1);
+    assert.deepEqual(ov.state.batches[0].messages.map((m) => m.turn_id), ['msg_1', 'msg_2', 'msg_3']);
+    assert.equal(ov.state.policyPatches.length, 1);
 
     // Manual commit
     const commitRes = await fetch(`${base}/status?${qs}`, {
@@ -268,8 +274,8 @@ test('full service write path: self-check, DATA_DIR, enable backfill, incrementa
       }),
     });
     assert.deepEqual(await evt2.json(), { ok: true });
-    assert.equal(ov.state.batches.length, 3);
-    assert.deepEqual(ov.state.batches[2].messages.map((m) => m.turn_id), ['msg_4']);
+    assert.equal(ov.state.batches.length, 2);
+    assert.deepEqual(ov.state.batches[1].messages.map((m) => m.turn_id), ['msg_4']);
     assert.equal(ov.state.commits.length, 2);
 
     // Pause clears mark and stops future syncs
@@ -291,14 +297,15 @@ test('full service write path: self-check, DATA_DIR, enable backfill, incrementa
         event: { id: 'evt_3', type: 'turn-finished', at: Date.now(), session: { id: sessionId, parentId: null }, project: { directory: chatDir }, linked: [] },
       }),
     });
-    assert.equal(ov.state.batches.length, 3);
+    assert.equal(ov.state.batches.length, 2);
 
-    // Re-enable then delete session -> cleans store and clears mark
+    // Re-enable does NOT upload immediately; deleting session cleans store and clears mark
     await fetch(`${base}/status?${qs}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ id: 'toggle-capture', value: 'on' }),
     });
+    assert.equal(ov.state.batches.length, 2);
     const delCallsBefore = hostCb.calls.length;
     await fetch(`${base}/session-events`, {
       method: 'POST',

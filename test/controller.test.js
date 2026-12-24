@@ -167,27 +167,28 @@ test('chat session stays off until enabled, backfills full history on enable, sy
     assert.equal(bridge.sentBatches.length, 0);
     assert.equal(host.marks.has('ses_1'), false);
 
-    // Toggle ON: backfills all history (m1, m3; m2 filtered out yet settled into cursor)
+    // Toggle ON: does NOT immediately upload; keeps unsent turns queued and sets quill-pen mark
     await controller.handleAction({ sessionId: 'ses_1', directory: '/chats/2026-12-22/session-1', id: 'toggle-capture', value: 'on' });
-    assert.equal(bridge.sentBatches.length, 1);
-    assert.deepEqual(bridge.sentBatches[0].sends.map((s) => s.turn_id), ['m1', 'm3']);
-    assert.deepEqual(bridge.hookStates.get('ses_1').cursor.ids, ['m1', 'm2', 'm3']);
-    assert.equal(bridge.policyPatches.length, 1);
+    assert.equal(bridge.sentBatches.length, 0);
+    assert.equal(bridge.policyPatches.length, 0);
     assert.equal(host.marks.has('ses_1'), true);
+    assert.equal(host.marks.get('ses_1').icon, 'quill-pen');
 
     const onView = await controller.getStatus({ sessionId: 'ses_1', directory: '/chats/2026-12-22/session-1' });
     assertValidStatusView(onView);
     assert.equal(onView.summary, '已开启 · 13k/100k');
 
-    // New turn arrives: only m4 is synced
+    // New turn arrives: syncs queued history (m1, m3) + m4 without duplicating filtered m2
     turnsRef.current.push({ role: 'user', content: 'follow up question', turnId: 'm4' });
     await controller.handleSessionEvent({
       v: 1,
       requestId: 'r2',
       event: { id: 'e2', type: 'turn-finished', at: Date.now(), session: { id: 'ses_1', parentId: null }, project: { directory: '/chats/2026-12-22/session-1' }, linked: [] },
     });
-    assert.equal(bridge.sentBatches.length, 2);
-    assert.deepEqual(bridge.sentBatches[1].sends.map((s) => s.turn_id), ['m4']);
+    assert.equal(bridge.sentBatches.length, 1);
+    assert.deepEqual(bridge.sentBatches[0].sends.map((s) => s.turn_id), ['m1', 'm3', 'm4']);
+    assert.deepEqual(bridge.hookStates.get('ses_1').cursor.ids, ['m1', 'm2', 'm3', 'm4']);
+    assert.equal(bridge.policyPatches.length, 1);
 
     // Manual commit commits and resets capturedSinceCommit
     await controller.handleAction({ sessionId: 'ses_1', directory: '/chats/2026-12-22/session-1', id: 'commit-now' });
@@ -198,13 +199,25 @@ test('chat session stays off until enabled, backfills full history on enable, sy
     await controller.handleAction({ sessionId: 'ses_1', directory: '/chats/2026-12-22/session-1', id: 'toggle-capture', value: 'off' });
     assert.equal(host.marks.has('ses_1'), false);
     assert.deepEqual(bridge.hookStates.get('ses_1').cursor.ids, ['m1', 'm2', 'm3', 'm4']);
-    turnsRef.current.push({ role: 'user', content: 'ignored while paused', turnId: 'm5' });
+    turnsRef.current.push({ role: 'user', content: 'queued while paused', turnId: 'm5' });
     await controller.handleSessionEvent({
       v: 1,
       requestId: 'r3',
       event: { id: 'e3', type: 'turn-finished', at: Date.now(), session: { id: 'ses_1', parentId: null }, project: { directory: '/chats/2026-12-22/session-1' }, linked: [] },
     });
+    assert.equal(bridge.sentBatches.length, 1);
+
+    // Re-enable does NOT upload immediately; next turn-failed syncs ONLY m5 + m6 (never re-uploads m1..m4)
+    await controller.handleAction({ sessionId: 'ses_1', directory: '/chats/2026-12-22/session-1', id: 'toggle-capture', value: 'on' });
+    assert.equal(bridge.sentBatches.length, 1);
+    turnsRef.current.push({ role: 'user', content: 'after resume failed turn', turnId: 'm6' });
+    await controller.handleSessionEvent({
+      v: 1,
+      requestId: 'r4',
+      event: { id: 'e4', type: 'turn-failed', at: Date.now(), session: { id: 'ses_1', parentId: null }, project: { directory: '/chats/2026-12-22/session-1' }, linked: [] },
+    });
     assert.equal(bridge.sentBatches.length, 2);
+    assert.deepEqual(bridge.sentBatches[1].sends.map((s) => s.turn_id), ['m5', 'm6']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -371,12 +384,19 @@ test('extension-managed mode gives projects instant per-session pause and resume
     });
     assert.equal(bridge.sentBatches.length, 1);
 
-    // Resume project session -> backfills p3 immediately and returns to ext-auto-on
+    // Resume project session -> does NOT upload immediately; next turn-finished syncs queued p3 + p4 without re-sending p1/p2
     await controller.handleAction({ sessionId: 'ses_p', directory: '/repo/app', id: 'toggle-capture', value: 'on' });
-    assert.equal(bridge.sentBatches.length, 2);
-    assert.deepEqual(bridge.sentBatches[1].sends.map((s) => s.turn_id), ['p3']);
+    assert.equal(bridge.sentBatches.length, 1);
     const resumedView = await controller.getStatus({ sessionId: 'ses_p', directory: '/repo/app' });
     assert.equal(resumedView.rows[0].badge.label, '默认开启');
+    turnsRef.current.push({ role: 'user', content: 'after resume turn', turnId: 'p4' });
+    await controller.handleSessionEvent({
+      v: 1,
+      requestId: 'r2b',
+      event: { id: 'e2b', type: 'turn-finished', at: Date.now(), session: { id: 'ses_p', parentId: null }, project: { directory: '/repo/app' }, linked: [] },
+    });
+    assert.equal(bridge.sentBatches.length, 2);
+    assert.deepEqual(bridge.sentBatches[1].sends.map((s) => s.turn_id), ['p3', 'p4']);
 
     // Chat session still defaults OFF and does not sync
     const chatView = await controller.getStatus({ sessionId: 'ses_c', directory: '/home/u/.config/openchamber/chats/2026-12-22/s1' });

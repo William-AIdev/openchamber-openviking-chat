@@ -41,6 +41,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
   const notices = new Map();
   const busySessions = new Set();
   const queues = new Map();
+  const lastSentMarks = new Map();
   const dependencyError = selfCheck && selfCheck.ok === false
     ? (Array.isArray(selfCheck.issues) && selfCheck.issues.length > 0 ? selfCheck.issues.join('；') : '未知依赖错误')
     : null;
@@ -79,9 +80,11 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
 
   function resolveDirectory(sessionId, givenDirectory) {
     if (givenDirectory) return givenDirectory;
-    const saved = store.get(sessionId)?.directory;
+    const saved = store.get(sessionId)?.directory || store.getPaused?.(sessionId)?.directory;
     if (saved) return saved;
-    const read = db.readSessionTurns(sessionId);
+    const read = typeof db.readSessionMessageIds === 'function'
+      ? db.readSessionMessageIds(sessionId)
+      : db.readSessionTurns(sessionId);
     return read.ok ? (read.value.session?.directory || '') : '';
   }
 
@@ -134,20 +137,50 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
     return entry;
   }
 
-  async function countUnsentTurns(sessionId, cfg, turns) {
+  async function countUnsentTurns(sessionId, cfg, items) {
     try {
+      const normalized = (Array.isArray(items) ? items : [])
+        .map((item) => (typeof item === 'string' ? { turnId: item } : item))
+        .filter((item) => item?.turnId);
       const state = await bridge.readHookState(bridge.hostId, sessionId, cfg);
-      const sent = buildPendingSentSet(state?.cursor, turns);
-      return turns.filter((turn) => turn?.turnId && !sent.has(turn.turnId)).length;
+      const sent = buildPendingSentSet(state?.cursor, normalized);
+      return normalized.filter((turn) => !sent.has(turn.turnId)).length;
     } catch {
       return 0;
     }
   }
 
-  async function refreshMark(sessionId, directory) {
+  async function countUnsentFromDb(sessionId, cfg) {
+    if (typeof db.readSessionMessageIds === 'function') {
+      const read = db.readSessionMessageIds(sessionId);
+      if (read.ok) {
+        return countUnsentTurns(sessionId, cfg, read.value.messageIds);
+      }
+      return 0;
+    }
+    const read = db.readSessionTurns(sessionId);
+    if (read.ok) {
+      return countUnsentTurns(sessionId, cfg, read.value.turns);
+    }
+    return 0;
+  }
+
+  async function setMarkDedup(sessionId, mark, { force = false } = {}) {
+    if (!host.available) return;
+    const serialized = JSON.stringify(mark);
+    if (!force && lastSentMarks.get(sessionId) === serialized) {
+      return;
+    }
+    const res = await host.setMark({ sessionId }, mark);
+    if (res?.ok !== false) {
+      lastSentMarks.set(sessionId, serialized);
+    }
+  }
+
+  async function refreshMark(sessionId, directory, { force = false } = {}) {
     if (!host.available) return;
     if (!store.isEnabled(sessionId)) {
-      await host.setMark({ sessionId }, null);
+      await setMarkDedup(sessionId, null, { force });
       return;
     }
     const dir = resolveDirectory(sessionId, directory);
@@ -158,14 +191,14 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       ovStats: statsEntry.stats,
       ovError: statsEntry.ok ? null : statsEntry.error,
     });
-    await host.setMark({ sessionId }, mark);
+    await setMarkDedup(sessionId, mark, { force });
   }
 
   async function restoreMarks() {
     if (!host.available || !usable) return;
     for (const entry of store.list()) {
       try {
-        await refreshMark(entry.sessionId, entry.directory || '');
+        await refreshMark(entry.sessionId, entry.directory || '', { force: true });
       } catch (error) {
         log('restore_mark_failed', { sessionId: entry.sessionId, error: error?.message || String(error) });
       }
@@ -351,25 +384,18 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       const defaultOn = extensionManaged && typeof bridge.getDirectoryDefaultCapture === 'function'
         ? await bridge.getDirectoryDefaultCapture(dir, cfg)
         : false;
-      const wasPaused = Boolean(store.isPaused?.(sessionId));
       store.setPaused?.(sessionId, null);
       if (!(extensionManaged && defaultOn && !store.isEnabled(sessionId))) {
         store.setEnabled(sessionId, { directory: dir });
       }
-      const syncRes = await syncSessionInternal(sessionId, dir, { applyPolicy: true, reason: wasPaused ? 'resume' : 'enable' });
-      if (!syncRes.ok) {
-        setNotice(sessionId, `已开启，但历史补传失败：${syncRes.error}`, 'warning');
-      } else if (syncRes.sent > 0) {
-        setNotice(sessionId, `已开启并补传 ${syncRes.sent} 条历史消息`, 'info');
-      } else if (syncRes.queued > 0) {
-        setNotice(sessionId, `已开启，${syncRes.queued} 条消息已入离线队列`, 'warning');
-      } else if (syncRes.failed > 0) {
-        setNotice(sessionId, `已开启，但 ${syncRes.failed} 条消息发送失败`, 'warning');
+      const unsentCount = await countUnsentFromDb(sessionId, cfg);
+      if (unsentCount > 0) {
+        setNotice(sessionId, `已开启自动抽取（待同步 ${unsentCount} 条，将在下轮对话结束或手动抽取时同步）`, 'info');
       } else {
-        setNotice(sessionId, extensionManaged && defaultOn ? '已恢复本会话自动抽取（立即生效）' : '已开启自动抽取，后续达到阈值将自动抽取', 'info');
+        setNotice(sessionId, extensionManaged && defaultOn ? '已恢复本会话自动抽取（立即生效）' : '已开启自动抽取，后续对话结束后将自动同步', 'info');
       }
       await refreshMark(sessionId, dir);
-      return { ok: true, sync: syncRes };
+      return { ok: true, unsentCount };
     });
   }
 
@@ -391,7 +417,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
         setNotice(sessionId, '已暂停自动抽取（保留已同步进度）', 'muted');
       }
       statsCache.delete(sessionId);
-      if (host.available) await host.setMark({ sessionId }, null);
+      await setMarkDedup(sessionId, null);
       return { ok: true };
     });
   }
@@ -430,7 +456,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       });
       store.setEnabled(sessionId, null);
       statsCache.delete(sessionId);
-      if (host.available) await host.setMark({ sessionId }, null);
+      await setMarkDedup(sessionId, null);
       const where = res.target.kind === 'registry' ? '本机项目配置' : '目录本地配置';
       setNotice(sessionId, `已关闭项目默认自动抽取（写入${where}，不改仓库）；重启 OpenCode / 重载项目后完全生效，此后可按会话开启。`, 'info');
       log('project_capture_disabled', { sessionId, directory: dir, kind: res.target.kind });
@@ -457,7 +483,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       if (target?.key) store.setDisabledProject?.(target.key, null);
       if (store.isEnabled(sessionId)) {
         store.setEnabled(sessionId, null);
-        if (host.available) await host.setMark({ sessionId }, null);
+        await setMarkDedup(sessionId, null);
       }
       statsCache.delete(sessionId);
       setNotice(sessionId, '已恢复项目默认自动抽取（重启 OpenCode / 重载项目后生效）', 'info');
@@ -492,10 +518,7 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
 
     let unsentCount = 0;
     if (mode !== 'native-auto') {
-      const read = db.readSessionTurns(sessionId);
-      if (read.ok) {
-        unsentCount = await countUnsentTurns(sessionId, cfg, read.value.turns);
-      }
+      unsentCount = await countUnsentFromDb(sessionId, cfg);
     }
 
     if (mode === 'opt-in-on') {
@@ -565,7 +588,8 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
           store.setPaused?.(sessionId, null);
           statsCache.delete(sessionId);
           notices.delete(sessionId);
-          if (host.available) await host.setMark({ sessionId }, null);
+          await setMarkDedup(sessionId, null, { force: true });
+          lastSentMarks.delete(sessionId);
         });
       }
       return { ok: true };
@@ -578,9 +602,9 @@ export function createController({ bridge, db, store, host, selfCheck = { ok: tr
       return { ok: true };
     }
 
-    if (event.type === 'turn-finished') {
+    if (event.type === 'turn-finished' || event.type === 'turn-failed') {
       await runExclusive(sessionId, async () => {
-        await syncSessionInternal(sessionId, dir, { applyPolicy: true, reason: 'turn-finished' });
+        await syncSessionInternal(sessionId, dir, { applyPolicy: true, reason: event.type });
         if (store.isEnabled(sessionId)) {
           await refreshMark(sessionId, dir);
         }
